@@ -23,7 +23,7 @@ data and what it honestly can't.
 By this point in the booklet, one paper has traveled through the whole
 pipeline: it started as a row in `data/manifest.jsonl` (Chapter 1), became a
 PDF and then a cleaned JSONL row (Chapter 2), was summarized by three AI
-providers (Chapter 3), had those summaries scored by a blind AI judge
+providers (Chapter 3), had those summaries scored by a blind 3-judge jury
 (Chapter 4), and you now know how to read those scores in `eval-report`
 (Chapter 5). Along the way, at every single stage, the pipeline quietly wrote
 down *how* it got there — which paper, which code, which prompt, which model,

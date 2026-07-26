@@ -654,8 +654,19 @@ def load_summaries_by_provider(summaries_path: Path | None = None) -> dict[str, 
 
 
 def iter_human_review_rows(path: Path | None = None) -> Iterable[dict[str, Any]]:
+    """Human-review rows with their LLM scores refreshed to the judge panel.
+
+    Delegates to human_review's reader (lazily, to avoid a circular import)
+    so the covariate Cohen's Kappa tables built here compare a veterinarian
+    against the same 3-judge average as every other human-vs-jury statistic.
+    Falls back to a plain read if that module is unavailable.
+    """
     resolved = path if path is not None else HUMAN_REVIEWS_PATH
-    return _iter_jsonl(resolved)
+    try:
+        from human_review import iter_human_review_rows as _iter_rows  # noqa: E402
+    except ImportError:
+        return _iter_jsonl(resolved)
+    return _iter_rows(resolved)
 
 
 # ===========================================================================

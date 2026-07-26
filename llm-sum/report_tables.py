@@ -104,6 +104,28 @@ MIN_ITEMS_FOR_SIGNIFICANCE = 10
 # math — same rule as every other statistic here).
 MULTIPLE_COMPARISON_METHOD = "benjamini-hochberg"
 
+# Magnitude bands for the matched-pairs rank-biserial correlation reported
+# beside each pairwise Wilcoxon p-value. A p-value answers "is this difference
+# real?", never "is it big enough to matter" — with enough papers a trivial gap
+# clears p<0.05, so a methods section needs an effect size alongside it. The
+# cutoffs are Cohen's conventional small/medium/large boundaries, carried over
+# to the rank scale; they are a reporting convention, not a property of the
+# data, which is why they live here as a named, tunable constant rather than
+# inline. |r| is used because direction is already carried by the sign.
+RANK_BISERIAL_BANDS = ((0.1, "negligible"), (0.3, "small"), (0.5, "medium"))
+RANK_BISERIAL_LARGE = "large"
+
+
+def rank_biserial_magnitude(effect: float | None) -> str | None:
+    """Plain-language size label for a rank-biserial correlation."""
+    if effect is None:
+        return None
+    magnitude = abs(effect)
+    for threshold, label in RANK_BISERIAL_BANDS:
+        if magnitude < threshold:
+            return label
+    return RANK_BISERIAL_LARGE
+
 
 # ===========================================================================
 # Statistics primitives (scipy-backed — see module docstring)
@@ -129,6 +151,13 @@ def wilcoxon_signed_rank(diffs: list[float]) -> dict[str, Any]:
     difference survives; ``n`` is the number of contributing pairs, and below
     :data:`MIN_ITEMS_FOR_SIGNIFICANCE` the caller treats the p-value as
     indicative only.
+
+    ``rank_biserial`` is the matched-pairs effect size, ``(W+ - W-) / (W+ + W-)``
+    — the share of the total rank mass favouring A, rescaled to [-1, +1]. It
+    needs no extra library because both rank sums are already computed above,
+    and it answers the question the p-value cannot: not "is A better than B?"
+    but "by how much?". +1 means every paper favoured A, 0 an even split, -1
+    every paper favoured B. See :data:`RANK_BISERIAL_BANDS` for the size labels.
     """
     nonzero = [float(d) for d in diffs if d != 0]
     n = len(nonzero)
@@ -157,6 +186,11 @@ def wilcoxon_signed_rank(diffs: list[float]) -> dict[str, Any]:
         # zero removal): report no significant difference rather than crash.
         statistic, p_value = min(w_plus, w_minus), 1.0
 
+    # Rank mass is strictly positive once zero differences are dropped, but the
+    # guard keeps a degenerate input from raising instead of reporting.
+    rank_total = w_plus + w_minus
+    effect = (w_plus - w_minus) / rank_total if rank_total else None
+
     return {
         "available": True,
         "n": n,
@@ -166,6 +200,8 @@ def wilcoxon_signed_rank(diffs: list[float]) -> dict[str, Any]:
         "statistic": round(statistic, 3),
         "p_value": round(p_value, 4),
         "mean_diff": round(sum(nonzero) / n, 3),
+        "rank_biserial": round(effect, 3) if effect is not None else None,
+        "effect_magnitude": rank_biserial_magnitude(effect),
     }
 
 
@@ -376,9 +412,9 @@ def _collapse_flags(values: list[bool | None]) -> dict[str, Any]:
     alone, which must be stated wherever the rate is published.
 
     Majority rather than OR because inter-judge agreement on hallucination is
-    low: on this project's corpus, "any judge flagged it" marks 80.6% of items
-    while "most judges agreed" marks 6.5% and no item ever drew a unanimous
-    flag. Under that much disagreement, OR reports "at least one judge was
+    low: on this project's corpus (750 provider-summaries, 3 judges), "any
+    judge flagged it" marks 75.9% of items while "most judges agreed" marks
+    36.4%, and only 0.9% (7 items) drew a unanimous flag. Under that much disagreement, OR reports "at least one judge was
     worried", which is a much weaker claim than "this summary contains a
     hallucination" and would dominate the headline on lone-judge calls.
 
@@ -631,6 +667,39 @@ def build_summary_cost_index(
 # ===========================================================================
 # Table builders
 # ===========================================================================
+
+def build_automatic_metrics(
+    rows: list[dict[str, Any]], providers: list[str],
+) -> list[dict[str, Any]]:
+    """Per-provider mean ROUGE-1/2/L and companion overlap metrics.
+
+    These are the study's SECONDARY evidence: cheap, deterministic word-overlap
+    numbers that anyone can recompute without an API key. They never override
+    the blind jury — ROUGE cannot tell whether a veterinary summary is
+    clinically safe, only how much of the abstract's wording it reused — but a
+    methods section is stronger for reporting them next to the jury scores
+    rather than in a separate document.
+
+    Reuses ``eval_report._collect_automatic_metrics_by_item``, which already
+    dedupes to one row per (doi, input_source, summarizer) before averaging, so
+    the 3-judge panel does not count each summary three times.
+    """
+    from eval_report import _collect_automatic_metrics_by_item  # noqa: E402  (lazy: circular import)
+
+    by_provider: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        summarizer = str(row.get("summarizer", "")).strip()
+        if summarizer:
+            by_provider[summarizer].append(row)
+
+    table: list[dict[str, Any]] = []
+    for provider in providers:
+        provider_rows = by_provider.get(provider)
+        if not provider_rows:
+            continue
+        table.append({"provider": provider, **_collect_automatic_metrics_by_item(provider_rows)})
+    return table
+
 
 def build_provider_comparison(
     item_scores: dict[tuple[str, str], dict[str, dict[str, Any]]],
@@ -903,6 +972,7 @@ def build_publication_report(
     covariate_analysis = stats_engine.build_covariate_report(
         materialized, resolved_human_review_rows, item_scores, providers,
     )
+    automatic_metrics = build_automatic_metrics(materialized, providers)
 
     notes = [
         "Significance tests use scipy.stats: Wilcoxon signed-rank (method='auto', "
@@ -913,6 +983,13 @@ def build_publication_report(
         "significance tests are paired/blocked, not two-independent-sample tests.",
         "Multiple judges scoring the same summary are averaged before any provider "
         "comparison, so a jury run and a single-judge run are reported the same way.",
+        "Each pairwise Wilcoxon test carries a matched-pairs rank-biserial "
+        "correlation, (W+ - W-) / (W+ + W-), as its effect size: the p-value says "
+        "whether a difference is real, the effect size says how large. Magnitude "
+        "bands are report_tables.RANK_BISERIAL_BANDS (a reporting convention).",
+        "ROUGE-1/2/L are RECALL against the paper's own abstract and are secondary "
+        "evidence only — word overlap cannot establish clinical correctness. The "
+        "blind judge panel remains the primary quality signal (eval_metrics.py).",
     ]
     if cost_index is not None:
         notes.append(
@@ -958,6 +1035,7 @@ def build_publication_report(
             else {"available": False, "reason": "No cost index supplied."}
         ),
         "provider_comparison": provider_comparison_rows,
+        "automatic_metrics": automatic_metrics,
         "information_density": information_density,
         "subscription_economics": subscription_economics,
         "covariate_analysis": covariate_analysis,
@@ -1063,6 +1141,42 @@ def render_markdown(report: dict[str, Any]) -> str:
     )
     lines.append("")
 
+    # --- Automatic text metrics (secondary evidence) ---
+    auto_rows = [r for r in (report.get("automatic_metrics") or [])
+                 if r.get("n_items_with_metrics")]
+    if auto_rows:
+        lines.append("## Automatic text metrics (ROUGE and companions)")
+        lines.append("")
+        lines.append(
+            "Deterministic word-overlap metrics, computed locally with no API "
+            "call, so anyone can recompute them from the same files."
+        )
+        lines.append("")
+        lines.append("| Provider | Items | ROUGE-1 | ROUGE-2 | ROUGE-L | "
+                     "Compression | Extractive coverage | Section coverage |")
+        lines.append("|---|---|---|---|---|---|---|---|")
+        for row in auto_rows:
+            lines.append(
+                f"| {row['provider']} | {row['n_items_with_metrics']} | "
+                f"{_fmt(row.get('rouge_1'), 4)} | {_fmt(row.get('rouge_2'), 4)} | "
+                f"{_fmt(row.get('rouge_l'), 4)} | "
+                f"{_fmt(row.get('compression_ratio'), 4)} | "
+                f"{_fmt(row.get('extractive_coverage'), 4)} | "
+                f"{_fmt(row.get('section_coverage_ratio'), 4)} |"
+            )
+        lines.append("")
+        lines.append(
+            "*ROUGE here is RECALL against the paper's own abstract: of the "
+            "abstract's word sequences, how many reappear in the summary. "
+            "Values are low by construction — a 300-word summary cannot reuse "
+            "much of an abstract's wording, and a good summary legitimately "
+            "rewrites rather than copies. ROUGE measures word overlap, NOT "
+            "correctness, and cannot tell whether a veterinary summary is "
+            "clinically safe. It is secondary evidence; the blind judge panel "
+            "remains the primary quality signal (see eval_metrics.py).*"
+        )
+        lines.append("")
+
     # --- Significance ---
     for mode_key, title in (("significance_unweighted", "unweighted"),
                             ("significance_weighted", "weighted")):
@@ -1080,16 +1194,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         else:
             lines.append(f"**Friedman:** {fr.get('reason', 'not available')}")
         lines.append("")
-        lines.append("| Pair | Shared items | Mean score diff (A−B) | 95% CI | Wilcoxon p | p (BH-adj) | Note |")
-        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("| Pair | Shared items | Mean score diff (A−B) | 95% CI | Wilcoxon p | "
+                     "p (BH-adj) | Effect size (r) | Note |")
+        lines.append("|---|---|---|---|---|---|---|---|")
         for pair in sig["pairwise_wilcoxon"]:
             note = "underpowered (n<%d)" % sig["min_items_for_significance"] if pair["underpowered"] else ""
             ci = (f"[{_fmt(pair['diff_ci_low'])}, {_fmt(pair['diff_ci_high'])}]"
                   if pair["diff_ci_low"] is not None else "-")
+            effect = pair["wilcoxon"].get("rank_biserial")
+            magnitude = pair["wilcoxon"].get("effect_magnitude")
+            effect_cell = f"{_fmt(effect)} ({magnitude})" if effect is not None else "-"
             lines.append(
                 f"| {pair['provider_a']} vs {pair['provider_b']} | {pair['n_shared']} | "
                 f"{_fmt(pair['mean_diff'])} | {ci} | {_fmt_p(pair['wilcoxon'])} | "
-                f"{_fmt_pval(pair.get('p_adjusted'))} | {note} |"
+                f"{_fmt_pval(pair.get('p_adjusted'))} | {effect_cell} | {note} |"
             )
         method = sig.get("multiple_comparison_method", MULTIPLE_COMPARISON_METHOD)
         n_corrected = sig.get("n_comparisons_corrected", 0)
@@ -1098,6 +1216,12 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"*p (BH-adj): Benjamini-Hochberg FDR-adjusted across the "
             f"{n_corrected} testable pair(s) in this score mode ({method}). "
             "Prefer it over the raw Wilcoxon p when declaring a pair significant.*"
+        )
+        lines.append(
+            "*Effect size (r): matched-pairs rank-biserial correlation, "
+            "(W+ − W−) / (W+ + W−). +1 = every shared paper favoured A, 0 = an "
+            "even split, −1 = every paper favoured B. Read it alongside the "
+            "p-value: p says whether a difference is real, r says how big.*"
         )
         lines.append("")
 
@@ -1294,6 +1418,19 @@ def render_csvs(report: dict[str, Any]) -> dict[str, str]:
         ] for r in report["provider_comparison"]],
     )
 
+    # Automatic text metrics (ROUGE recall against the abstract + companions).
+    files["automatic_metrics.csv"] = _csv_string(
+        ["provider", "n_items_with_metrics", "rouge_1", "rouge_2", "rouge_l",
+         "compression_ratio", "extractive_coverage", "section_coverage_ratio",
+         "section_coverage_covered_count"],
+        [[
+            r["provider"], r["n_items_with_metrics"],
+            r.get("rouge_1"), r.get("rouge_2"), r.get("rouge_l"),
+            r.get("compression_ratio"), r.get("extractive_coverage"),
+            r.get("section_coverage_ratio"), r.get("section_coverage_covered_count"),
+        ] for r in (report.get("automatic_metrics") or [])],
+    )
+
     # Information density (per (doi, provider) row — the raw data behind the
     # per-provider percentages in the Markdown report).
     density = report.get("information_density") or {}
@@ -1347,12 +1484,14 @@ def render_csvs(report: dict[str, Any]) -> dict[str, str]:
             sig_rows.append([
                 mode, pair["provider_a"], pair["provider_b"], pair["n_shared"],
                 test.get("statistic"), test.get("p_value"), pair.get("p_adjusted"),
-                pair["mean_diff"], pair["diff_ci_low"], pair["diff_ci_high"], pair["underpowered"],
+                pair["mean_diff"], pair["diff_ci_low"], pair["diff_ci_high"],
+                test.get("rank_biserial"), test.get("effect_magnitude"),
+                pair["underpowered"],
             ])
     files["significance_pairwise.csv"] = _csv_string(
         ["score_mode", "provider_a", "provider_b", "n_shared", "wilcoxon_statistic",
          "wilcoxon_p", "wilcoxon_p_bh_adjusted", "mean_diff", "diff_ci_low", "diff_ci_high",
-         "underpowered"],
+         "rank_biserial", "effect_magnitude", "underpowered"],
         sig_rows,
     )
 

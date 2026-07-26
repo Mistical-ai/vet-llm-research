@@ -260,7 +260,7 @@ genuinely clinical question directly.
 
 > **How you'd describe this table in a meeting:** *"Breaking it down by
 > species, OpenAI's Kappa against our human reviewers is 0.82 for canine
-> papers but only 0.45 for equine papers — so the AI judge tracks a human's
+> papers but only 0.45 for equine papers — so the AI jury tracks a human's
 > judgment much more closely on dog papers than horse papers, which makes
 > sense given how much more canine literature these models likely saw in
 > training. But read the n first: with only 15 human-reviewed items split
@@ -327,9 +327,9 @@ The four figures:
    completeness / clinical usefulness / clarity / safety) mean score, one
    color intensity per cell, with the exact value also printed on the cell
    since color alone can't carry two-decimal precision.
-4. **`reliability`** — Krippendorff's alpha per criterion plus overall,
-   emitted only when a jury (2+ judges) actually ran; skipped for the
-   default single-judge run.
+4. **`reliability`** — Krippendorff's alpha per criterion plus overall.
+   Needs a jury (2+ judges), **which is the default**; only skipped if
+   `JUDGE_MODELS` has been dialled down to a single judge.
 
 Add `--no-figures` for the leaderboard only, or `--formats png` to skip the
 SVG copies.

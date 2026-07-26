@@ -289,7 +289,11 @@ def export_pilot_human_review(
         human_review.SUMMARIES_TXT_DIR,
         human_review.DEV_TESTS_SUMMARIES_TXT_DIR,
     )
-    items, skipped_rows = _build_review_items(selected_rows, lookup)
+    # Panel scores are derived from every evaluation row, not just the
+    # selected/deduped subset — see human_review.panel_jury_scores.
+    items, skipped_rows = _build_review_items(
+        selected_rows, lookup, human_review.panel_jury_scores(all_rows),
+    )
     if skipped_rows:
         print(f"[pilot_human_review] WARNING: {len(skipped_rows)} sampled row(s) could not be "
               "matched back to source text and were excluded.")

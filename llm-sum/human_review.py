@@ -119,6 +119,7 @@ from typing import Any, Iterable
 # (llm-sum/), reusing code that already exists rather than duplicating it.
 from evaluator import (  # noqa: E402  (single source of truth for blind tokens + weights)
     BLIND_FORBIDDEN_TOKENS,
+    JURY_AGGREGATION_MODE,
     MEDHELM_CRITERION_WEIGHTS,
     calculate_jury_score,
 )
@@ -129,6 +130,7 @@ from file_paths import resolve_existing_pdf_path  # noqa: E402  (DOI/record -> d
 from collect import JOURNAL_TARGETS  # noqa: E402  (single source of truth for the 5 study journals)
 import reliability  # noqa: E402  (agreement + correlation stats, reused for humans)
 from stats_engine import categorical_agreement  # noqa: E402  (Cohen's Kappa + percent agreement)
+import report_tables  # noqa: E402  (collect_item_scores: the canonical multi-judge collapse)
 
 # File/folder locations this module reads from or writes to. Each is a Path
 # built by joining a name onto DATA_DIR (the project's data/ folder, defined
@@ -263,6 +265,110 @@ def _dedupe_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         if existing is None or str(row.get("timestamp") or "") >= str(existing.get("timestamp") or ""):
             latest[key] = row
     return list(latest.values())
+
+
+# ---------------------------------------------------------------------------
+# Panel (multi-judge) jury scores
+# ---------------------------------------------------------------------------
+#
+# WHY THIS EXISTS
+# ---------------
+# _dedupe_rows above picks ONE row per item so the reviewer sees each summary
+# once — correct for display, but that row is a single judge's opinion. The
+# human-vs-jury comparison must be against the WHOLE panel, the same
+# 3-judge-averaged number every provider table and significance test uses.
+# Pairing a veterinarian against one judge while claiming "the jury" would
+# overstate what was validated.
+
+
+def panel_jury_scores(
+    eval_rows: Iterable[dict[str, Any]] | None = None,
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Panel-averaged LLM scores keyed by (doi, summarizer, input_source).
+
+    Delegates to ``report_tables.collect_item_scores`` rather than re-deriving
+    the collapse, so human validation and the publication tables can never
+    disagree about what "the jury said" for a given summary. That function
+    averages per criterion across judges and recomputes the composites from
+    the averaged criteria (see its docstring for why recomputing beats
+    averaging stored composites).
+
+    With a single judge configured the result is identical to that judge's own
+    row, so this is safe on solo runs — it simply stops being an average.
+
+    Returns criteria in the same nested ``{criterion: {"score": x}}`` shape the
+    unblinding key already stores, so downstream readers need no new parsing.
+    """
+    rows = list(iter_evaluation_rows() if eval_rows is None else eval_rows)
+    item_scores = report_tables.collect_item_scores(rows)
+
+    panel: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for (doi, input_source), providers in item_scores.items():
+        for summarizer, aggregate in providers.items():
+            criteria = {
+                criterion: {"score": value}
+                for criterion, value in (aggregate.get("criteria") or {}).items()
+                if value is not None
+            }
+            # `llm_jury_score` mirrors whichever composite the run treats as
+            # primary, exactly as evaluator does when it writes a judge row.
+            primary = (aggregate.get("weighted")
+                       if JURY_AGGREGATION_MODE == "weighted"
+                       else aggregate.get("unweighted"))
+            panel[(doi, summarizer, input_source)] = {
+                "llm_jury_score": primary,
+                "llm_jury_score_weighted": aggregate.get("weighted"),
+                "llm_jury_score_unweighted": aggregate.get("unweighted"),
+                "llm_criteria_scores": criteria,
+                "llm_n_judges": aggregate.get("n_judges"),
+                "llm_judge_disagreement": aggregate.get("disagreement"),
+            }
+    return panel
+
+
+# Parsing evaluations.jsonl is the expensive part, and every reader below wants
+# the same answer, so the collapse is computed once per process.
+_PANEL_SCORE_CACHE: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
+
+
+def _cached_panel_jury_scores(evaluations_path: Path | None = None) -> dict[tuple[str, str, str], dict[str, Any]]:
+    key = str(evaluations_path or "")
+    if key not in _PANEL_SCORE_CACHE:
+        try:
+            _PANEL_SCORE_CACHE[key] = panel_jury_scores(
+                iter_evaluation_rows(evaluations_path) if evaluations_path else None
+            )
+        except (OSError, ValueError):
+            # A missing or unreadable evaluations.jsonl must not take down a
+            # human-review read; rows then keep their stored scores.
+            _PANEL_SCORE_CACHE[key] = {}
+    return _PANEL_SCORE_CACHE[key]
+
+
+def refresh_panel_jury_scores(
+    row: dict[str, Any],
+    panel: dict[tuple[str, str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    """Return ``row`` with its LLM-side scores replaced by the panel average.
+
+    WHY AT READ TIME: rows ingested before this fix stored whichever single
+    judge the sampler happened to surface. Recomputing here makes the
+    correction retroactive to reviews already collected, without rewriting
+    data/human_reviews.jsonl (append-only discipline) and without asking a
+    veterinarian to score anything again — their own scores are untouched.
+
+    An item with no matching evaluation rows keeps what it had, so a
+    human_reviews.jsonl that outlives its evaluations.jsonl still reports.
+    """
+    key = (
+        str(row.get("doi", "")).strip(),
+        str(row.get("summarizer", "")).strip(),
+        str(row.get("input_source") or "processed").strip(),
+    )
+    scores = panel.get(key)
+    if not scores:
+        return row
+    return {**row, **scores}
 
 
 # ---------------------------------------------------------------------------
@@ -758,6 +864,7 @@ def _build_instance_lookup(
 def _build_review_items(
     sampled_rows: list[dict[str, Any]],
     lookup: dict[tuple[str, str, str], EvaluationInstance],
+    panel_scores: dict[tuple[str, str, str], dict[str, Any]] | None = None,
 ) -> tuple[list[ReviewItem], list[dict[str, Any]]]:
     """Join sampled evaluation rows to their reference/candidate text.
 
@@ -773,15 +880,28 @@ def _build_review_items(
     friendly, anonymous id like "item_001". ``enumerate(sampled_rows, start=1)``
     just numbers the rows starting at 1 instead of 0, so the first item is
     "item_001" not "item_000".
+
+    ``sampled_rows`` has already been de-duplicated to one judge's row per
+    item, which is right for the text a reviewer sees but wrong for the score
+    recorded against it. ``panel_scores`` (from ``panel_jury_scores``) supplies
+    the whole panel's averaged verdict instead; the sampled row is used only as
+    a fallback when an item is somehow absent from it.
     """
     items: list[ReviewItem] = []
     skipped: list[dict[str, Any]] = []
+    panel_scores = panel_scores or {}
     for n, row in enumerate(sampled_rows, start=1):
         key = _row_key(row)
         instance = lookup.get(key)
         if instance is None:
             skipped.append(row)
             continue
+        panel = panel_scores.get(key) or {
+            "llm_jury_score": row.get("jury_score"),
+            "llm_jury_score_weighted": row.get("jury_score_weighted"),
+            "llm_jury_score_unweighted": row.get("jury_score_unweighted"),
+            "llm_criteria_scores": row.get("criteria_scores") or {},
+        }
         items.append(ReviewItem(
             item_id=f"item_{n:03d}",
             doi=key[0],
@@ -794,10 +914,10 @@ def _build_review_items(
             candidate_summary=instance.candidate_summary,
             strata=row.get("strata") or {},
             requires_human_review=bool(row.get("requires_human_review")),
-            llm_jury_score=row.get("jury_score"),
-            llm_jury_score_weighted=row.get("jury_score_weighted"),
-            llm_jury_score_unweighted=row.get("jury_score_unweighted"),
-            llm_criteria_scores=row.get("criteria_scores") or {},
+            llm_jury_score=panel.get("llm_jury_score"),
+            llm_jury_score_weighted=panel.get("llm_jury_score_weighted"),
+            llm_jury_score_unweighted=panel.get("llm_jury_score_unweighted"),
+            llm_criteria_scores=panel.get("llm_criteria_scores") or {},
         ))
     return items, skipped
 
@@ -1683,7 +1803,12 @@ def export_human_review(
     # bundle it into ReviewItem objects (see _build_instance_lookup /
     # _build_review_items above).
     lookup = _build_instance_lookup(resolved_summaries, resolved_txt_dir, resolved_dev_txt_dir)
-    items, skipped_rows = _build_review_items(sampled_rows, lookup)
+    # Panel scores come from the FULL row set, not the sampled/deduped subset:
+    # the other judges' opinions on a sampled item live in rows the sampler
+    # dropped, and they are exactly what makes this an average.
+    items, skipped_rows = _build_review_items(
+        sampled_rows, lookup, panel_jury_scores(rows),
+    )
 
     if skipped_rows:
         print(f"[human_review] WARNING: {len(skipped_rows)} sampled row(s) could not be "
@@ -1941,6 +2066,7 @@ def _parse_bool(raw: str) -> bool | None:
 
 def _normalize_scoresheet_row(
     raw_row: dict[str, str], reviewer_id: str, key_items: dict[str, Any],
+    panel: dict[tuple[str, str, str], dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Turn one filled CSV row into a normalized human-review record.
 
@@ -1949,6 +2075,12 @@ def _normalize_scoresheet_row(
     in the un-blinding key (can't attribute it to a summary). Un-blinded fields
     (doi/summariser/LLM scores) are copied from the key so the normalized row
     is self-contained for later correlation without re-reading it.
+
+    ``panel`` (from ``panel_jury_scores``) overrides the key's LLM scores with
+    the full judge panel's average. Keys written before that became the export
+    default stored whichever single judge the sampler surfaced, so re-deriving
+    here is what makes an already-shipped review packet ingest correctly — the
+    reviewer's own scores are never touched.
 
     In plain English: this is the heart of ingest — it takes ONE raw row
     from a reviewer's filled-in spreadsheet and turns it into one clean,
@@ -2043,12 +2175,16 @@ def _normalize_scoresheet_row(
         "hallucination_notes": notes,
         "comment": comment,
         # LLM jury's own scores for this item, carried from the key so the
-        # correlation step never needs to re-open evaluations.jsonl.
+        # correlation step never needs to re-open evaluations.jsonl — unless a
+        # panel index was supplied, which supersedes a key written when the
+        # export still stored one judge's score (see the docstring).
         "llm_jury_score": identity.get("llm_jury_score"),
         "llm_jury_score_weighted": identity.get("llm_jury_score_weighted"),
         "llm_jury_score_unweighted": identity.get("llm_jury_score_unweighted"),
         "llm_criteria_scores": identity.get("llm_criteria_scores") or {},
     }
+    if panel:
+        record.update(refresh_panel_jury_scores(record, panel))
     return record, warnings
 
 
@@ -2115,6 +2251,11 @@ def ingest_human_reviews(
     reviewers: set[str] = set()
     warnings: list[str] = []
 
+    # Built once and shared by every scoresheet: the judge panel's averaged
+    # verdict per summary, which supersedes the single-judge score stored in
+    # keys written before panel scoring became the export default.
+    panel = _cached_panel_jury_scores()
+
     # For every scoresheet found, read its rows and normalize each one
     # against THAT reviewer's own key only; keep only the rows that came back
     # as real records (None means "blank or unusable, skip it" — see
@@ -2131,7 +2272,9 @@ def ingest_human_reviews(
             continue
         key_items = reviewer_key.get("items") or {}
         for raw_row in _read_scoresheet_rows(sheet_path):
-            record, row_warnings = _normalize_scoresheet_row(raw_row, reviewer_id, key_items)
+            record, row_warnings = _normalize_scoresheet_row(
+                raw_row, reviewer_id, key_items, panel,
+            )
             warnings.extend(row_warnings)
             if record is not None:
                 records.append(record)
@@ -2159,7 +2302,12 @@ def ingest_human_reviews(
     )
 
 
-def iter_human_review_rows(path: Path | None = None) -> Iterable[dict[str, Any]]:
+def iter_human_review_rows(
+    path: Path | None = None,
+    *,
+    evaluations_path: Path | None = None,
+    refresh_panel: bool = True,
+) -> Iterable[dict[str, Any]]:
     """Yield normalized human-review rows from data/human_reviews.jsonl.
 
     In plain English: opens the ingested human_reviews.jsonl file and, one
@@ -2168,10 +2316,17 @@ def iter_human_review_rows(path: Path | None = None) -> Iterable[dict[str, Any]]
     a time as they're asked for, instead of loading the whole file into
     memory as one big list up front. If the file doesn't exist yet (no
     reviews ingested), it simply produces nothing rather than erroring.
+
+    Each row's ``llm_jury_score*``/``llm_criteria_scores`` are refreshed from
+    the full judge panel on the way out (see ``refresh_panel_jury_scores``), so
+    every human-vs-jury statistic compares a veterinarian against the same
+    3-judge average the provider tables use rather than one sampled judge.
+    Pass ``refresh_panel=False`` to read the file exactly as stored.
     """
     resolved = path if path is not None else HUMAN_REVIEWS_PATH
     if not resolved.exists():
         return
+    panel = _cached_panel_jury_scores(evaluations_path) if refresh_panel else {}
     with open(resolved, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -2182,7 +2337,7 @@ def iter_human_review_rows(path: Path | None = None) -> Iterable[dict[str, Any]]
             except json.JSONDecodeError:
                 continue
             if isinstance(row, dict):
-                yield row
+                yield refresh_panel_jury_scores(row, panel) if panel else row
 
 
 # ===========================================================================

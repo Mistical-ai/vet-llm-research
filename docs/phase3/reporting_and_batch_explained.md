@@ -128,6 +128,9 @@ Markdown by default (no flag needed).
 |---|---|---|
 | Krippendorff's alpha | `python llm-sum/run_phase3.py eval-report --markdown` | `## Reliability (inter-judge agreement)` |
 | Wilcoxon / Friedman p-values | `python llm-sum/run_phase3.py eval-report --publication` | `## Significance (unweighted score)` / `(weighted score)` |
+| Rank-biserial effect size | `python llm-sum/run_phase3.py eval-report --publication` | `## Significance ...`, the `Effect size (r)` column (CSV: `rank_biserial`) |
+| Per-provider ROUGE-1/2/L | `python llm-sum/run_phase3.py eval-report --publication` | `## Automatic text metrics (ROUGE and companions)` (CSV: `automatic_metrics.csv`) |
+| Cohen's Kappa (jury vs. human) | `python llm-sum/run_phase3.py stats-engine` (also in `--publication` covariates) | `## Covariate analysis` — needs `data/human_reviews.jsonl` |
 | Bootstrap 95% confidence intervals | `python llm-sum/run_phase3.py eval-report --publication` (also in `report-figures`) | `## Provider comparison` (shown as `mean [low, high]`) |
 | TF-IDF + cosine similarity | `python llm-sum/run_phase3.py eval-report --publication` (also in `stats-engine`) | `## Information density (summary vs. abstract)` |
 | Corpus-wide automatic metrics (compression/coverage/ROUGE) | `python llm-sum/run_phase3.py eval-report --markdown` | `## Headline` + `### Automatic Metrics (averaged per summary)` under `## By Provider` |

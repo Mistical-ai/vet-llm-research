@@ -41,6 +41,7 @@ import prepare_texts
 from evaluator import BLIND_FORBIDDEN_TOKENS
 from file_paths import descriptive_pdf_filename, doi_to_slug
 import human_review
+from conftest import make_eval_row
 from human_review import (
     REVIEWER_GUIDE_PATH,
     STUDY_JOURNALS,
@@ -280,6 +281,48 @@ def test_sampler_dedupes_to_latest_row_per_item() -> None:
     sampled = sample_rows_for_review([older, newer], sample_size=5, seed=1)
     assert len(sampled) == 1
     assert sampled[0]["requires_human_review"] is True
+
+
+def test_panel_jury_scores_average_all_three_judges() -> None:
+    """The LLM side of human validation must be the panel, not one judge.
+
+    _dedupe_rows keeps a single judge's row so the vet sees each summary once;
+    panel_jury_scores exists so the SCORE compared against that vet is still
+    the 3-judge average every provider table uses.
+    """
+    rows = [
+        make_eval_row("10.1/panel", "openai", judge=judge,
+                      unweighted=score, weighted=score)
+        for judge, score in (("openai", 5.0), ("anthropic", 3.0), ("gemini", 4.0))
+    ]
+    panel = human_review.panel_jury_scores(rows)
+    entry = panel[("10.1/panel", "openai", "processed")]
+    assert entry["llm_n_judges"] == 3
+    assert entry["llm_jury_score_unweighted"] == 4.0
+    assert entry["llm_criteria_scores"]["faithfulness"]["score"] == 4.0
+
+
+def test_refresh_panel_jury_scores_upgrades_a_stored_single_judge_row() -> None:
+    """Reviews ingested from a key written before the fix must still land on
+    the panel average, so no veterinarian is asked to score anything again."""
+    rows = [
+        make_eval_row("10.1/panel", "openai", judge=judge,
+                      unweighted=score, weighted=score)
+        for judge, score in (("openai", 5.0), ("anthropic", 3.0), ("gemini", 4.0))
+    ]
+    panel = human_review.panel_jury_scores(rows)
+    stale = {"doi": "10.1/panel", "summarizer": "openai", "input_source": "processed",
+             "human_score_unweighted": 4.0, "llm_jury_score_unweighted": 5.0}
+    fresh = human_review.refresh_panel_jury_scores(stale, panel)
+    assert fresh["llm_jury_score_unweighted"] == 4.0
+    assert fresh["human_score_unweighted"] == 4.0, "human scores are never touched"
+
+
+def test_refresh_panel_jury_scores_keeps_row_when_item_is_unknown() -> None:
+    """A human_reviews.jsonl that outlives its evaluations.jsonl still reports."""
+    stale = {"doi": "10.1/gone", "summarizer": "openai", "input_source": "processed",
+             "llm_jury_score_unweighted": 5.0}
+    assert human_review.refresh_panel_jury_scores(stale, {}) == stale
 
 
 def test_sampler_returns_empty_for_zero_sample_size() -> None:

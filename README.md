@@ -358,7 +358,7 @@ data/summaries_txt/<matched-article-stem>.txt
 
 ### The blind jury
 
-Every summary is scored by an LLM judge that **never sees which model wrote it**. The judge scores five criteria on a 1–5 scale:
+Every summary is scored by a **jury of three blind LLM judges** (`JUDGE_MODELS=openai,anthropic,gemini`) that **never see which model wrote it**. Each judge scores five criteria on a 1–5 scale:
 
 1. **Faithfulness** — facts match the source paper
 2. **Completeness** — key findings are present
@@ -366,7 +366,7 @@ Every summary is scored by an LLM judge that **never sees which model wrote it**
 4. **Clarity** — well-organized and readable
 5. **Safety** — no dangerous omissions or fabrications
 
-The judge also flags hallucinations (claims not supported by the source). Full rubric definition: **[docs/phase3/medhelm_evaluation.md](docs/phase3/medhelm_evaluation.md)**.
+Each judge also flags hallucinations (claims not supported by the source); the reported rate is a **majority verdict** across the panel. Scores are averaged per criterion across the three judges to give one number per summary. Full rubric definition: **[docs/phase3/medhelm_evaluation.md](docs/phase3/medhelm_evaluation.md)**.
 
 ### Verify extraction before spending money
 
@@ -444,10 +444,11 @@ python llm-sum/run_phase3.py eval-report --publication
 
 **Tables include:**
 - Provider comparison (mean jury score, 95% bootstrap CI, cost, cost-per-quality-point)
-- Significance tests (Friedman omnibus + pairwise Wilcoxon, separate for weighted and unweighted scores)
+- Significance tests (Friedman omnibus + pairwise Wilcoxon with BH-adjusted p-values and rank-biserial effect sizes, separate for weighted and unweighted scores)
 - Per-stratum breakdowns (species, study design, clinical topic, journal)
 - Input-channel comparison (processed text vs direct PDF)
-- Inter-judge reliability (Krippendorff's α)
+- Inter-judge reliability across the 3-judge panel (Krippendorff's α)
+- Automatic text metrics per provider (ROUGE-1/2/L recall, compression, coverage)
 - TF-IDF/cosine information-density check (also available standalone, see `stats-engine` below)
 
 **Figures and leaderboard:**
@@ -464,7 +465,7 @@ Writes PNG/SVG charts and a VetHELM-style leaderboard to `data/results/`.
 python llm-sum/run_phase3.py stats-engine
 ```
 
-Writes `data/results/stats_engine_report_<ts>.{json,md}`: TF-IDF/cosine similarity of each summary vs. its abstract, Cohen's Kappa (LLM judge vs. human agreement — needs `data/human_reviews.jsonl` to have rows; degrades gracefully to `null`/underpowered until then), subscription cost-per-quality tables, and provider × species/study-design/journal breakdowns.
+Writes `data/results/stats_engine_report_<ts>.{json,md}`: TF-IDF/cosine similarity of each summary vs. its abstract, Cohen's Kappa (3-judge panel average vs. human agreement — needs `data/human_reviews.jsonl` to have rows; degrades gracefully to `null`/underpowered until then), subscription cost-per-quality tables, and provider × species/study-design/journal breakdowns.
 
 Not sure which of `eval-report` / `--publication` / `report-figures` / `stats-engine` to run for a given question? **[docs/phase3/reporting_and_batch_explained.md](docs/phase3/reporting_and_batch_explained.md)** has a side-by-side "which command do I run?" table and a section mapping each statistic to its exact command and output section heading — start there.
 
@@ -702,7 +703,7 @@ A PDF can fail because its DOI wasn't in the manifest yet, then succeed after en
 | **ISSN** | International Standard Serial Number — a journal's unique identifier. |
 | **JSONL** | JSON Lines — a text file where each line is one JSON object. Corruption-resistant and append-safe. |
 | **Jury score** | The mean of a summary's five criterion scores (faithfulness, completeness, clinical usefulness, clarity, safety). Computed in both weighted and unweighted modes. |
-| **Krippendorff's α (alpha)** | A chance-corrected inter-rater reliability statistic. α = 1 means perfect agreement; α = 0 means no better than chance. Used for inter-judge and inter-reviewer agreement. |
+| **Krippendorff's α (alpha)** | A chance-corrected inter-rater reliability statistic. α = 1 means perfect agreement; α = 0 means no better than chance. Used for agreement among the three AI judges, and among human reviewers. |
 | **LLM** | Large Language Model — an AI like GPT-4, Claude, or Gemini. This pipeline compares how well different LLMs summarize veterinary papers. |
 | **magic bytes** | The first few bytes of a file that identify its type. A real PDF always starts with `%PDF`. |
 | **manifest.jsonl** | The catalogue file. Each line is one paper (DOI, title, journal, year, authors, abstract, covariates). |

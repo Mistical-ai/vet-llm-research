@@ -21,30 +21,51 @@ to the next later.
 
 This project compares how well three AI **providers** (the three companies whose
 models write summaries — OpenAI, Anthropic, and Gemini) summarize veterinary
-papers. A blind AI **judge** (a model that scores summaries without being told
-which provider wrote them) gives every summary a **jury score** — a 1-to-5
-quality number. (When two or three judges score the same summary, we average
-their scores; that average is the *jury* score. "Jury" because it can be one
-judge or a panel.)
+papers.
+
+Every summary is then scored by a **jury of three blind AI judges** — three
+models that each rate the summary without being told which provider wrote it.
+Their scores are averaged into one **jury score**, a 1-to-5 quality number.
+
+> **Two roles, same three companies — do not mix them up.** OpenAI, Anthropic
+> and Gemini appear twice in this study, doing completely different jobs: as
+> **summarizers** (the things being compared) and as **judges** (the things
+> doing the measuring). Throughout this chapter, "provider" always means a
+> summarizer and "judge" always means a scorer.
+
+Why three judges rather than one? Because a single score with nothing to compare
+it against tells you nothing about its own reliability. With three independent
+judges you can *measure* whether the scoring is reproducible — that is what
+Part 6 (Krippendorff's alpha) does, and it is the gate everything else depends
+on. Part 1.5 below walks through exactly how three judges' opinions become the
+one number the rest of this chapter uses.
 
 But raw averages are not enough for a paper. We have to answer harder questions
 with real numbers instead of gut feeling:
 
 | # | The question in plain English | The tool | Part |
 |---|---|---|---|
+| 0 | How do three judges' opinions become one score? | Per-criterion mean + majority vote | 1.5 |
 | 1 | Did provider A *really* beat provider B, or was it luck? | Wilcoxon signed-rank test | 2 |
-| 2 | Looking at all three providers at once, is *anyone* standing out? | Friedman test | 3 |
-| 3 | I ran several tests — how do I keep "lucky" results from sneaking in? | Bonferroni / Holm / Benjamini-Hochberg | 4 |
-| 4 | How sure am I about a provider's average score? | Bootstrap confidence intervals | 5 |
-| 5 | Do the judges agree with each other enough to trust the scores? | Krippendorff's alpha | 6 |
-| 6 | Do an AI judge and a human vet pick the *same* score box? | Cohen's Kappa + percent agreement | 7 |
-| 7 | Does the AI judge's opinion track a human vet's opinion at all? | Pearson / Spearman / Bland-Altman | 8 |
-| 8 | Does a summary keep the *meaningful* content of the abstract? | TF-IDF + cosine similarity | 9 |
-| 9 | How much of the source wording did the summary actually reuse? | ROUGE | 10 |
-| 10 | Is this provider good *value* for the money? | Cost-per-quality-point | 11 |
+| 2 | How *big* is that difference? | Rank-biserial correlation | 2.5 |
+| 3 | Looking at all three providers at once, is *anyone* standing out? | Friedman test | 3 |
+| 4 | I ran several tests — how do I keep "lucky" results from sneaking in? | Benjamini-Hochberg (FDR) | 4 |
+| 5 | How sure am I about a provider's average score? | Bootstrap confidence intervals | 5 |
+| 6 | Do the **three judges** agree with each other enough to trust the scores? | Krippendorff's alpha | 6 |
+| 7 | Do the **3-judge jury** and a human vet pick the *same* score box? | Cohen's Kappa + percent agreement | 7 |
+| 8 | Does the jury's opinion track a human vet's opinion at all? | Pearson / Spearman / Bland-Altman | 8 |
+| 9 | Does a summary keep the *meaningful* content of the abstract? | TF-IDF + cosine similarity | 9 |
+| 10 | How much of the source wording did the summary actually reuse? | ROUGE | 10 |
+| 11 | Is this provider good *value* for the money? | Cost-per-quality-point | 11 |
 
 We'll take them in that order. Part 1 first teaches four vocabulary ideas that
-every later part leans on.
+every later part leans on, then Part 1.5 shows how a summary becomes a number.
+
+**Two of these are the "is the ruler trustworthy?" checks** — questions 6, 7 and
+8 validate the measuring instrument, and logically come *before* any claim that
+one provider beat another. They are placed later in the chapter only because
+they need more machinery explained first. Part 12 puts the whole argument back
+in its proper order.
 
 ---
 
@@ -141,7 +162,101 @@ tests are the honest choice.
 A **correlation** measures whether two sets of numbers move together. It runs
 from `+1` (perfectly in step) through `0` (unrelated) to `-1` (perfectly
 opposite). We'll use it in Part 8 to ask "when a human vet rates a summary high,
-does the AI judge also rate it high?"
+does the AI jury also rate it high?"
+
+---
+
+## Part 1.5 — How one summary becomes one number
+
+Every test from Part 2 onwards consumes "the score for this summary." That score
+is not handed over by any judge — it is *built*, in two averaging steps. If you
+read only one section of this chapter before a meeting, read this one: it is the
+part people most often get wrong.
+
+### Step 1 — Five criteria become one score, for each judge
+
+Each judge rates a summary on **five MedHELM criteria**, 1-5 each:
+
+| Criterion | The question it asks |
+|---|---|
+| **faithfulness** | Does the summary say things the paper actually says? |
+| **completeness** | Did it keep the important findings? |
+| **clinical_usefulness** | Could a practising vet act on this? |
+| **clarity** | Is it readable? |
+| **safety** | Could following this harm an animal? |
+
+Those five become **one score for that judge** — a weighted average
+(`evaluator.calculate_jury_score`). Two rules matter:
+
+- Two versions are computed and carried side by side all the way through the
+  report: a **weighted** score (clinical-risk weights, so *safety* and
+  *faithfulness* count for more) and an **unweighted** score (all five equal).
+  They form two separate families of tests. The unweighted score is the headline.
+- If a judge omits a criterion, the average is **renormalized over the criteria
+  it did answer** — never scored as a 1. Treating a non-answer as the worst
+  possible mark would invent an opinion the judge never gave, and would make a
+  parsing failure look like a dangerous summary.
+
+### Step 2 — Three judges become one number, for the summary
+
+Now the panel collapses (`report_tables.collect_item_scores`):
+
+- **Each criterion is averaged independently** across the judges who scored it.
+  If only two of three judges rated *safety*, that criterion becomes a 2-judge
+  mean while the other four stay 3-judge means — one judge going quiet on one
+  criterion does not discard its opinion on the other four.
+- The composite is then **recomputed from those averaged criteria**, rather than
+  averaging the three judges' stored composites. The two give different answers
+  whenever a criterion is missing from one judge's row, and only recomputation
+  applies the renormalization rule above to the merged result.
+- **`judge_disagreement`** — the highest score minus the lowest — is published
+  alongside. It is not noise to be swept up; it is the honest width of the
+  panel's opinion on that summary.
+
+### Worked example
+
+```
+                faith  compl  clin  clarity  safety   ->  that judge's score
+  judge 1         5      5      4      5       5              4.8
+  judge 2         3      3      3      4       3              3.2
+  judge 3         4      4      4      4       4              4.0
+  ------------------------------------------------------------------
+  panel mean     4.0    4.0    3.7    4.3     4.0      ->    4.0
+
+  judge_disagreement = 4.8 - 3.2 = 1.6
+```
+
+Check it yourself: faithfulness is `(5+3+4)/3 = 4.0`, clinical_usefulness is
+`(4+3+4)/3 = 3.67`, clarity is `(5+4+4)/3 = 4.33`. Averaging those five panel
+means gives `(4.0+4.0+3.67+4.33+4.0)/5 = 4.0`.
+
+**4.0 is the number** Wilcoxon, Friedman, and every provider table consume.
+Notice that *no individual judge gave this summary a 4.0* — 4.8, 3.2 and 4.0
+were the actual opinions. That is the whole point of a jury: one judge is a
+single noisy measurement, and averaging three independent ones is what makes the
+measurement stable enough to build statistics on.
+
+### The exception: hallucination flags are voted on, not averaged
+
+A hallucination flag is a yes/no. You cannot average yes/no into a meaningful
+"0.67 of a hallucination," so the panel **votes**: a summary counts as
+hallucinated when *more than half* the reporting judges flagged it — 2 of 3.
+
+Why a majority rather than "any judge flagged it"? Because on this corpus the
+judges disagree sharply about hallucination:
+
+```
+  "any judge flagged it"   ->  75.9% of summaries
+  "most judges agreed"     ->  36.4% of summaries
+  "all three agreed"       ->   0.9% of summaries (7 of 750)
+```
+
+Under that much disagreement, the "any" rule is really reporting *"at least one
+judge was worried,"* which is a much weaker claim than *"this summary contains a
+hallucination."* So the majority verdict is the headline number and the
+any-judge rate is published beside it as an explicit upper bound. The gap
+between those two figures *is* the inter-judge disagreement — reporting only one
+of them would mislead in either direction.
 
 ---
 
@@ -214,6 +329,126 @@ via `scipy.stats.wilcoxon(..., method="auto")`, for every head-to-head pair of
 providers. `method="auto"` tells scipy to use the **exact** calculation when the
 sample is small — precisely the situation where a rougher shortcut would be
 least trustworthy.
+
+---
+
+## Part 2.5 — Rank-biserial correlation (how *big* is the difference?)
+
+**The question it answers:** *"The difference is real. Is it big enough to
+care about?"*
+
+A p-value cannot answer that, and mistaking one for the other is the single most
+common error in reading statistics. A p-value measures how *surprising* a result
+would be if nothing were going on. It says nothing about size. Give a test
+enough papers and a gap of 0.02 rubric points will clear p < 0.05 — genuinely
+real, and utterly irrelevant to a practising vet. This is why journals
+increasingly refuse p-values that arrive without an **effect size**.
+
+**The everyday version.** Two chefs cook the same 20 dishes. "Chef A won
+significantly more often" is one claim. "Chef A won all 20" and "Chef A won 11
+of 20, most by a crumb" are very different stories — and can produce a similar
+p-value. The effect size is what separates them.
+
+### How it works
+
+Wilcoxon has already done the hard part. It ranked the paper-by-paper
+differences and totalled the ranks favouring each side — `W⁺` and `W⁻`. The
+effect size is just the balance between those two totals:
+
+```
+        W⁺ − W⁻
+r  =  ───────────
+        W⁺ + W⁻
+```
+
+Because `W⁺ + W⁻` is the *total* rank mass, `r` is guaranteed to land between
+−1 and +1:
+
+- `r = +1` → **every** paper favoured provider A.
+- `r = 0` → wins and losses cancel exactly.
+- `r = −1` → every paper favoured provider B.
+
+It needs no new library and adds no new assumption — it is non-parametric for
+exactly the same reason Wilcoxon is.
+
+### Worked example
+
+Six papers, differences (A − B) of `+1, +1, +2, +1, −3, +1`. Rank them by
+absolute size. The four 1s tie for ranks 1-4, so each takes the midrank 2.5; the
+`+2` takes rank 5; the `−3` — the single biggest individual gap — takes rank 6.
+
+```
+  difference:   +1    +1    +2    +1    −3    +1
+  |difference|:  1     1     2     1     3     1
+  rank:         2.5   2.5    5    2.5    6    2.5
+
+  W⁺ = 2.5 + 2.5 + 5 + 2.5 + 2.5 = 15
+  W⁻ = 6
+
+  r = (15 − 6) / (15 + 6) = 9 / 21 = +0.43   ->  "medium"
+```
+
+Read what that captured: A wins five papers out of six, but its one loss was the
+largest single gap, so the effect is solidly positive without being
+overwhelming. A raw win count (5–1) would have missed the severity of that one
+loss; the mean difference alone (`+0.5`) could have been dragged toward zero by
+it. The rank-based effect size balances both.
+
+### Reading the size
+
+| \|r\| | Label |
+|---|---|
+| below 0.1 | negligible |
+| 0.1 – 0.3 | small |
+| 0.3 – 0.5 | medium |
+| 0.5 and up | large |
+
+These are Cohen's conventional cutoffs, stored as
+`report_tables.RANK_BISERIAL_BANDS`. Be ready to say out loud that they are a
+**reporting convention, not a property of the data** — there is nothing magic
+about 0.3. Direction is already carried by the sign, so the label uses the
+absolute value.
+
+> ⚠️ At small n the effect size is every bit as unstable as the p-value beside
+> it. A pair flagged `underpowered` (fewer than `MIN_ITEMS_FOR_SIGNIFICANCE = 10`
+> shared papers) can easily show `r = 1.0` off four papers. That is not strong
+> evidence; it is four papers.
+
+### ⚠️ A large *r* does not mean a large *gap*
+
+This distinction bites on this project's own results, so be ready for it:
+
+```
+  openai vs gemini      mean diff = 0.26 points     r = 0.96  ("large")
+  openai vs anthropic   mean diff = 0.15 points     r = 0.89  ("large")
+```
+
+A quarter of a point on a five-point scale, and yet `r` is nearly maxed out.
+Both numbers are right, because they measure different things:
+
+- **`r` measures consistency of direction** — *how reliably* one provider wins.
+  `r = 0.96` says OpenAI beat Gemini on very nearly every single paper.
+- **The mean difference measures magnitude** — *by how much*. Here, 0.26 points.
+
+The honest sentence is therefore **"OpenAI beats Gemini almost every time, by a
+small margin"** — not "by a huge margin." Rank-based effect sizes are blind to
+magnitude by construction: that blindness is precisely the price of not assuming
+the 1-5 scale is evenly spaced (Part 1c). It is why the pairwise table prints the
+**mean difference and its 95% confidence interval directly beside `r`** — neither
+column is the whole story, and quoting `r = 0.96` on its own would overstate the
+result.
+
+**How to say it out loud:**
+
+> *"The effect size is large in the sense that the ranking is almost perfectly
+> consistent — one provider wins nearly every paper. The absolute gap is small,
+> about a quarter of a point on a five-point scale. We report both so that
+> consistency isn't mistaken for magnitude."*
+
+**Where we use it:** [`llm-sum/report_tables.py`](../../llm-sum/report_tables.py)
+inside `wilcoxon_signed_rank`, printed in the pairwise significance table beside
+the raw and BH-adjusted p-values, and exported as `rank_biserial` in
+`significance_pairwise.csv`.
 
 ---
 
@@ -371,6 +606,12 @@ Look at what happened to the same data:
 | Holm-Bonferroni | chance of *any* false positive | 1 |
 | Benjamini-Hochberg (FDR) | *proportion* of "discoveries" that are false | 3 |
 
+> **Only Benjamini-Hochberg is implemented in this project.** Bonferroni and
+> Holm are shown above so you can explain *why they were rejected* — they are
+> not options you can switch on. The single correction the code applies is
+> `scipy.stats.false_discovery_control(..., method="bh")`, recorded in the
+> report as `report_tables.MULTIPLE_COMPARISON_METHOD`.
+
 Bonferroni and Holm control the **family-wise error rate** — they'd rather miss
 real effects than admit one false one. That's too strict for a **stratified
 study** that runs *many* comparisons (per species, per study design, per
@@ -380,6 +621,12 @@ accepts that, say, 5% of your flagged results might be false, in exchange for
 catching far more of the real ones. It's the standard modern choice in
 biomedical work, which is why this project uses it. You'll sometimes see an
 FDR-adjusted p-value called a **q-value**.
+
+**One more scoping rule worth knowing.** The correction is applied *within one
+score mode*. The unweighted and weighted comparisons form two separate families,
+each with its own Friedman gate and its own BH adjustment — they are not pooled
+into one family of six. Pooling them would be double-counting, since the two
+modes are two views of the same underlying judgements, not independent tests.
 
 **How to read our tables.** Each pairwise row shows both the **raw Wilcoxon p**
 (for transparency) and **`p (BH-adj)`** (the corrected one). *Always use the
@@ -449,11 +696,32 @@ default, seeded for exact reproducibility.
 we can trust the scores at all?"*
 
 This is a *different kind* of question. Wilcoxon and Friedman compare
-**providers**. Krippendorff's alpha checks the **measuring instrument itself**.
-Our "instrument" is a scorer: usually an AI judge, or (in human validation) a
-veterinarian. If we run several judges over the same summaries and they wildly
-disagree, then *any* score is shaky and every comparison built on it is suspect.
-Alpha puts a single number on that agreement.
+**providers**. Krippendorff's alpha checks the **measuring instrument itself** —
+and in this study that instrument is the 3-judge jury.
+
+**Exactly what goes in.** One "unit" is one summary: a specific
+`(paper, summarizer, input channel)`. Its ratings are the **three judges' scores
+for that summary** — `[openai_score, anthropic_score, gemini_score]`. Alpha asks
+how consistently those three land in the same place, pooled across every summary
+in the corpus.
+
+**This is the reason the panel exists.** With one judge you have a score and no
+way to know whether it means anything — you cannot compute the reliability of a
+single measurement. With three you can. And if alpha comes back low, every
+provider comparison built on those scores is suspect no matter how small its
+p-value. That is why the chapter's closing argument (Part 12) puts alpha
+*first*: **reliability before comparison.**
+
+Two extras the same function computes:
+
+- **Alpha per criterion, not just overall.** The judges may agree closely on
+  *clarity* while disagreeing sharply on *clinical_usefulness*. A single pooled
+  alpha would hide that, so it is reported for each of the five criteria too —
+  often the most diagnostic table in the whole report.
+- **The same engine, reused for humans.** When several veterinarians review the
+  same summaries, *they* become the raters and alpha becomes inter-**reviewer**
+  agreement. Identical mathematics, different panel — which is also why Kappa
+  (two raters only) could never fill this role.
 
 **The everyday version.** Three judges score the same gymnastics routines. If
 they hand out nearly identical scores, the scoring is **reliable** — you can
@@ -539,6 +807,52 @@ plainly: these two judges are *somewhat* aligned, but not reliably enough to
 draw firm conclusions. You'd want them tighter (0.80+) before fully trusting the
 jury scores.
 
+### ⚠️ When alpha is near zero but the judges obviously agree
+
+**You will meet this on this project's own data, so have the answer ready.** The
+overall alpha on this corpus is about **0.016** — on the face of it, "no better
+than random guessing." Yet the mean absolute difference between any two judges
+is only **0.26 to 0.40 points** on a five-point scale. Both numbers are correct.
+
+The resolution is in the formula. Alpha is a **ratio**:
+
+```
+              observed disagreement
+alpha = 1 − ─────────────────────────
+            disagreement expected by chance
+```
+
+That denominator is computed from the spread of the ratings themselves. Alpha is
+therefore measuring how well the judges **discriminate between items** — not how
+numerically close their scores are.
+
+On this corpus almost every summary scores between **4.6 and 4.9**. The judges
+agree that nearly everything is good, so there is barely any spread for them to
+agree *about*. When the true between-item variance collapses, the expected
+disagreement collapses with it, and alpha slides toward zero even though the
+raters are, in ordinary language, highly consistent.
+
+This is a well-documented phenomenon called **restriction of range**. The same
+thing afflicts Cohen's Kappa on a lopsided sample, where it is known as the
+"kappa paradox": high raw agreement, near-zero chance-corrected coefficient.
+
+**How to say it out loud:**
+
+> *"Our three judges agree closely in absolute terms — they differ by about a
+> quarter of a point on a five-point scale. But because almost every summary
+> scores between 4.6 and 4.9, there is very little between-item variance for a
+> chance-corrected coefficient to detect, so Krippendorff's alpha comes out low.
+> That is restriction of range, not judges contradicting each other — which is
+> exactly why we report the mean pairwise difference alongside alpha instead of
+> alpha on its own."*
+
+**And what it genuinely does mean.** Don't over-claim in the other direction
+either. The honest reading is that the jury is reliable for **scoring** but weak
+at **ranking** summaries bunched near the ceiling. A conclusion resting on a
+large, obvious quality gap is on solid ground; one resting on fine
+discrimination between two near-identical summaries deserves more caution.
+Publishing both numbers is what lets a reader make that judgement themselves.
+
 ### Why is this the one hand-rolled statistic?
 
 Every other test in the project uses a validated library. Krippendorff's alpha
@@ -554,15 +868,36 @@ every judge scores every item.
 
 ## Part 7 — Cohen's Kappa (and percent agreement)
 
-**The question it answers:** *"When the AI judge and a human vet score the same
-summary, how often do they land on the **exact same** 1-5 category — more than
-chance would predict?"*
+**The question it answers:** *"When the 3-judge jury and a human vet score the
+same summary, how often do they land on the **exact same** 1-5 category — more
+than chance would predict?"*
+
+### Who the two raters are — and why this needs saying
+
+Cohen's Kappa is built for **exactly two** raters. This study has four scorers in
+play: three AI judges and a veterinarian. So which two?
+
+The jury's three scores are first collapsed into the single panel average from
+Part 1.5, and **that** is rater one. The veterinarian is rater two. Kappa
+therefore answers *"does the panel as a whole agree with the expert?"* — not
+*"does judge 2 agree with the expert?"*
+
+> ⚠️ **This distinction is load-bearing, not pedantry.** Comparing a vet against
+> one judge's score while calling it "the jury" would overstate what was
+> validated. On this corpus it also changes the number: the single-judge score
+> differs from the panel average on **196 of 240** reviewed items, by as much as
+> 0.67 on a 1-5 scale. The panel average is what the code pairs against the vet.
+
+**If you ever add a second veterinarian**, Kappa stops being the right tool — it
+cannot handle more than two raters. Krippendorff's alpha (Part 6) takes any
+number, which is exactly why alpha is what this project uses for inter-*reviewer*
+agreement while Kappa is reserved for jury-vs-human.
 
 This sounds like Part 6, but it's a deliberately *different* question. Alpha
 treats scores as an ordered number line (a 4-vs-5 barely counts) and tolerates
 missing raters. Cohen's Kappa asks the blunter, more literal question: **did
 they pick the same box?** That's the specific metric this study's
-human-validation design calls for when checking whether an AI judge can stand in
+human-validation design calls for when checking whether the AI jury can stand in
 for a human expert.
 
 **The everyday version.** Two vets independently sort 20 x-rays into "normal,"
@@ -584,9 +919,9 @@ guessers would produce; negative means they disagree *more* than random guessing
 
 ### Worked example
 
-A human vet and the AI judge each score 20 summaries, rounded to categories 3, 4,
+A human vet and the AI jury each score 20 summaries, rounded to categories 3, 4,
 or 5. Here's the tally of how their scores paired up (rows = human, columns =
-judge):
+jury):
 
 |          | judge 3 | judge 4 | judge 5 | **human total** |
 |----------|---------|---------|---------|-----------------|
@@ -644,7 +979,7 @@ journal in the covariate report (see
 ## Part 8 — Correlation: Pearson, Spearman, and Bland-Altman
 
 Parts 6 and 7 asked "do raters agree?" This part asks a slightly different
-validation question: *"Does the AI judge's opinion **track** a human vet's
+validation question: *"Does the AI jury's opinion **track** a human vet's
 opinion — when the vet rates a summary high, does the judge too?"* Three lenses
 answer it, each catching something the others miss.
 
@@ -953,27 +1288,50 @@ a reader can always tell which question a number answers.
 Each test above answers one narrow question. Put in the right order, they tell
 one coherent story:
 
+**Tier 1 — is the ruler trustworthy?** *(validate the instrument first)*
+
 | The question | The tool | Compares… |
 |---|---|---|
-| Did A beat B? | Wilcoxon signed-rank | two providers, paper by paper |
+| Do the **3 judges** agree with each other? | Krippendorff's alpha | the 3 judges' scores for one summary |
+| Does the jury track a human's opinion? | Pearson / Spearman / Bland-Altman | panel score vs vet score |
+| Do the **jury** and a human pick the same box? | Cohen's Kappa + percent agreement | panel score vs vet, rounded to categories |
+
+**Tier 2 — which provider is better?** *(the research question)*
+
+| The question | The tool | Compares… |
+|---|---|---|
 | Is anyone different at all? | Friedman | all providers at once |
-| Am I fooled by running many tests? | Benjamini-Hochberg (FDR) | a family of pairwise p-values |
+| Did A beat B? | Wilcoxon signed-rank | two providers, paper by paper |
+| **How big is the gap?** | **Rank-biserial r** | the same rank sums |
 | How sure am I of an average? | Bootstrap confidence interval | one provider's mean |
-| Do the judges agree with each other? | Krippendorff's alpha | judges (or human reviewers) |
-| Do a judge and a human pick the same box? | Cohen's Kappa + percent agreement | judge vs human, categorically |
-| Does the judge track a human's opinion? | Pearson / Spearman / Bland-Altman | jury scores vs human scores |
+| Am I fooled by running many tests? | Benjamini-Hochberg (FDR) | a family of pairwise p-values |
+
+**Tier 3 — secondary corroboration** *(never the verdict)*
+
+| The question | The tool | Compares… |
+|---|---|---|
 | Does the summary keep the abstract's meaning? | TF-IDF + cosine similarity | summary vs abstract |
-| How much source wording was reused? | ROUGE | summary vs source, word overlap |
+| How much source wording was reused? | ROUGE (recall) | summary vs abstract, word overlap |
 | Is this good value? | Cost-per-quality-point | cost ÷ quality |
 
-**The order matters.** A healthy write-up reads: *the judges agree with each
-other* (alpha is high) **and** *a human vet agrees with the judges* (strong
-Spearman, near-zero Bland-Altman bias) — so the jury scores are trustworthy —
-**and only then** do Friedman + Wilcoxon (BH-corrected) tell us which providers
-genuinely differ on those trustworthy scores, with bootstrap intervals showing
-how firm each gap is. **Reliability first, comparison second.** A significant
-Wilcoxon result built on scores the judges couldn't agree on is a house built on
-sand.
+**The order matters.** A healthy write-up reads: *the three judges agree with
+each other* (alpha is high) **and** *a human vet agrees with the panel* (strong
+Spearman, near-zero Bland-Altman bias, acceptable Kappa) — so the jury scores
+are trustworthy — **and only then** do Friedman + Wilcoxon (BH-corrected) tell
+us which providers genuinely differ on those trustworthy scores, each with a
+**rank-biserial r** saying how large the gap is and a bootstrap interval showing
+how firm the average is. ROUGE and TF-IDF corroborate from a different angle,
+without ever being allowed to overrule the jury.
+
+**Reliability first, comparison second.** A significant Wilcoxon result built on
+scores the judges couldn't agree on is a precise measurement taken with a broken
+ruler.
+
+> **If you present one slide from this chapter, present this one.** The
+> three-tier order *is* the methodological argument: we validated the
+> instrument, we checked it against a human expert, and only then did we compare
+> the providers — reporting effect sizes and multiplicity-corrected p-values,
+> not p-values alone.
 
 ---
 
@@ -985,25 +1343,39 @@ sand.
   paper-by-paper and cancel out "some papers are just harder."
 - **rank** — a score's position after sorting; robust to outliers and uneven
   scales.
+- **non-parametric** — assumes only that scores can be *ordered*, not that they
+  are bell-curved or evenly spaced. Every comparison test here is one, because
+  rubric scores are ordinal, lumpy and bounded at 1 and 5.
+- **the jury** — three blind AI judges. Averaged per criterion, composite then
+  recomputed. That average is "the score" — no single judge ever gave it.
+- **judge_disagreement** — highest judge score minus lowest, for one summary.
+  Published, not hidden: it is the honest width of the panel's opinion.
 - **Wilcoxon signed-rank** — *two* providers, paired: did one consistently win?
   Uses the ranks of the paper-by-paper differences.
+- **rank-biserial r** — the effect size that belongs beside every Wilcoxon p.
+  `(W⁺−W⁻)/(W⁺+W⁻)`, from −1 to +1. p says *whether*, r says *how much*. Bands:
+  0.1 / 0.3 / 0.5 (a convention, not a fact about the data).
 - **Friedman** — *three or more* providers, paired: is anyone a standout? Run
   this first; it guards against false alarms from testing many pairs.
-- **Bonferroni / Holm / Benjamini-Hochberg** — three ways to adjust a *family* of
-  p-values so running several tests doesn't manufacture a false "win." Bonferroni
-  and Holm are strict (control *any* false positive); **Benjamini-Hochberg (FDR)
-  is the one this project uses** — gentler, controls the *proportion* of false
-  discoveries, keeps more real findings. Read the *adjusted* p (`p (BH-adj)`) to
-  call a pair significant.
+- **Benjamini-Hochberg (FDR)** — **the only correction this project implements.**
+  Adjusts a *family* of p-values so running several tests doesn't manufacture a
+  false "win." Bonferroni and Holm are stricter alternatives that were
+  considered and rejected (they cost too much power in a stratified study) —
+  they are not switches you can flip. Read the adjusted p (`p (BH-adj)`) to call
+  a pair significant.
 - **bootstrap confidence interval** — resample your data 2000× to see how much an
   average would wobble; the middle 95% is the interval. Overlapping intervals =
   gap not yet resolved.
-- **Krippendorff's alpha** — do the scorers agree? 1 = perfect, 0 = chance, below
-  0 = systematic disagreement. Chance-corrected, handles missing raters. The one
-  hand-rolled statistic (no library has it).
-- **Cohen's Kappa** — do two scorers pick the *exact same category*, more than
-  chance predicts? Needs whole-number categories (continuous scores rounded
-  first). **Percent agreement** is its simpler, non-chance-corrected cousin.
+- **Krippendorff's alpha** — do the **three judges** agree with each other? 1 =
+  perfect, 0 = chance, below 0 = systematic disagreement. Chance-corrected,
+  tolerates a missing judge, and uses the *interval* metric so a 4-vs-5 counts
+  far less than a 1-vs-5. The one hand-rolled statistic (no library has it).
+- **Cohen's Kappa** — do the **3-judge panel average** and a human vet pick the
+  *exact same category*, more than chance predicts? Needs whole-number
+  categories (both sides rounded first). The **quadratic-weighted** version
+  credits near-misses and is the headline; **percent agreement** is the simpler,
+  non-chance-corrected cousin. Two raters only — with several vets you would use
+  alpha instead.
 - **Pearson / Spearman** — do two number sets move together? Pearson = straight
   line; Spearman = same ordering (Pearson on ranks). Spearman is the headline for
   judge-vs-human validation.

@@ -20,10 +20,10 @@ whole file before touching source material.
 
 This booklet explains the veterinary-LLM research pipeline in this repository
 end to end — where the papers come from, how they become machine-readable
-text, how three AI systems summarize them, how a blind AI judge scores those
-summaries, how to read the results, how every one of those records can be
-traced back to its source, the statistics behind every number, and how a
-human reviewer checks the AI judge's work.
+text, how three AI systems summarize them, how a blind **jury of three AI
+judges** scores those summaries, how to read the results, how every one of
+those records can be traced back to its source, the statistics behind every
+number, and how a human reviewer checks the jury's work.
 
 It is written for **two different audiences**, and every chapter should be
 clear about which one it's speaking to:
@@ -57,7 +57,9 @@ prose unless you are explicitly explaining the legacy history.
 | **jury score** | "quality score" | `quality_score` is a derived legacy 1-10 field kept for old notebooks. When you must reference it, call it "the legacy 1-10 quality score" explicitly. |
 | **processed text** | "cleaned text" | The reference-stripped, boilerplate-removed article body in `data/processed/`. |
 | **raw text** | — | The uncleaned, column-aware PDF extraction in `data/raw_text/`, kept for provenance/comparison. |
-| **provider** | "model", "LLM", "vendor" (when referring to OpenAI/Anthropic/Gemini collectively) | Use "provider" for the three summarizer companies. Use "judge" or "judge model" for the model scoring summaries — a provider can play either role. |
+| **provider** | "model", "LLM", "vendor" (when referring to OpenAI/Anthropic/Gemini collectively) | Use "provider" for the three summarizer companies. Use "judge" or "judge model" for a model scoring summaries — a provider can play either role. Since the same three companies fill both roles, say which role you mean every time. |
+| **the jury** (three judges) | "the judge", "the AI judge", "the LLM judge" (as if singular) | **Evaluation runs a 3-judge panel by default** (`JUDGE_MODELS=openai,anthropic,gemini`). Write "the jury" or "the three judges"; never imply one judge is the default. A single judge is a *dialed-down option*, not the norm — say so explicitly when describing it. |
+| **panel average** | "the judge's score" | The score every table and test consumes is the per-criterion mean across the three judges, with the composite recomputed from those means. No individual judge ever produced it. |
 | **jury-score formula** | "the weighted formula", "the score" | Always say whether you mean `jury_score_unweighted` or `jury_score_weighted` — never just "the jury score" when precision matters, since both are always computed and stored. |
 | **blind judging** | "unbiased scoring" | Specifically means the judge never sees which provider wrote a summary — not a vaguer claim about fairness in general. |
 | **hallucination** | "error", "mistake" | A specific term: a claim in a summary not supported by the article text. Always define it this way on first use. |
@@ -113,7 +115,7 @@ off your chapter's checklist entry, so later chapters stay consistent.
 | 4 | `04_llm_judge.md` | The Blind AI Judge | How a blind judge scores summaries and the jury-score formula (Phase 3 evaluate). |
 | 5 | `05_reading_results.md` | Reading Your Results | What `eval-report` and the publication tables actually show. |
 | 6 | `06_data_provenance.md` | How Data Provenance Works | How every summary, score, and human review traces back to an exact paper, code version, prompt, and model — and how to use that trail to audit or reproduce a result. |
-| 7 | `07_statistics_explained.md` | The Statistics Behind the Numbers | Every formula (Wilcoxon, Friedman, bootstrap, Krippendorff's alpha, Cohen's Kappa, TF-IDF/cosine), taught from scratch. May be split into `07a_significance_testing.md` / `07b_reliability_and_information.md`. |
+| 7 | `07_statistics_explained.md` | The Statistics Behind the Numbers | Every formula (Wilcoxon, rank-biserial, Friedman, bootstrap, Benjamini-Hochberg, Krippendorff's alpha, Cohen's Kappa, TF-IDF/cosine, ROUGE), taught from scratch, plus how three judges' scores become one number and why every test is non-parametric. May be split into `07a_significance_testing.md` / `07b_reliability_and_information.md`. |
 | 8 | `08_human_validation_guide.md` | Human Validation Guide | Zero-jargon standalone handout for a veterinarian reviewer. |
 | 9 | `BOOKLET.md` | Final assembly | All chapters merged, consistency-checked, one voice. |
 
@@ -132,6 +134,6 @@ finishing any chapter.
 - [x] 4 — The Blind AI Judge (`04_llm_judge.md`)
 - [x] 5 — Reading Your Results (`05_reading_results.md`)
 - [x] 6 — How Data Provenance Works (`06_data_provenance.md` — the DOI as join key, manifest/raw_text/processed/summaries/evaluations/human_reviews lineage, run manifests, seeds, and worked audit-trail walkthroughs)
-- [x] 7 — The Statistics Behind the Numbers (`07_statistics_explained.md` — kept as a **single file**, not split; covers Wilcoxon, Friedman, Bonferroni/Holm/Benjamini-Hochberg, bootstrap CIs, Krippendorff's alpha, Cohen's Kappa, Pearson/Spearman/Bland-Altman, TF-IDF/cosine, ROUGE, and cost-per-quality-point, each with a worked example)
+- [x] 7 — The Statistics Behind the Numbers (`07_statistics_explained.md` — kept as a **single file**, not split; covers the 3-judge aggregation spine, why every test is non-parametric, Wilcoxon + rank-biserial effect size, Friedman, Benjamini-Hochberg (the only correction implemented; Bonferroni/Holm are documented as rejected alternatives), bootstrap CIs, Krippendorff's alpha, Cohen's Kappa, Pearson/Spearman/Bland-Altman, TF-IDF/cosine, ROUGE, and cost-per-quality-point, each with a worked example)
 - [x] 8 — Human Validation Guide (`08_human_validation_guide.md`)
 - [x] 9 — Final assembly (`BOOKLET.md`)

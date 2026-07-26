@@ -89,6 +89,81 @@ def test_wilcoxon_all_zero_is_unavailable() -> None:
     result = wilcoxon_signed_rank([0.0, 0.0, 0.0])
     assert result["available"] is False
     assert result["n"] == 0
+    assert result.get("rank_biserial") is None
+
+
+def test_rank_biserial_is_plus_one_when_every_pair_favours_a() -> None:
+    result = wilcoxon_signed_rank([1.0] * 10)
+    assert result["rank_biserial"] == 1.0
+    assert result["effect_magnitude"] == "large"
+
+
+def test_rank_biserial_is_minus_one_when_every_pair_favours_b() -> None:
+    """Sign convention: diffs are A-B, so an all-negative set must give -1."""
+    result = wilcoxon_signed_rank([-1.0] * 10)
+    assert result["rank_biserial"] == -1.0
+    assert result["effect_magnitude"] == "large"
+
+
+def test_rank_biserial_is_zero_on_an_even_split() -> None:
+    result = wilcoxon_signed_rank([1.0, -1.0, 2.0, -2.0])
+    assert result["rank_biserial"] == 0.0
+    assert result["effect_magnitude"] == "negligible"
+
+
+def test_rank_biserial_matches_the_rank_sum_formula() -> None:
+    """Ties the published effect size to the w_plus/w_minus columns beside it."""
+    result = wilcoxon_signed_rank([2.0, 1.0, -1.0, 3.0, -2.0, 1.0])
+    w_plus, w_minus = result["w_plus"], result["w_minus"]
+    expected = (w_plus - w_minus) / (w_plus + w_minus)
+    assert result["rank_biserial"] == pytest.approx(expected, abs=5e-4)
+    assert -1.0 <= result["rank_biserial"] <= 1.0
+
+
+def test_rank_biserial_magnitude_bands() -> None:
+    assert rt.rank_biserial_magnitude(0.05) == "negligible"
+    assert rt.rank_biserial_magnitude(0.2) == "small"
+    assert rt.rank_biserial_magnitude(0.4) == "medium"
+    assert rt.rank_biserial_magnitude(0.7) == "large"
+    # Direction must not change the size label.
+    assert rt.rank_biserial_magnitude(-0.7) == "large"
+    assert rt.rank_biserial_magnitude(None) is None
+
+
+def test_automatic_metrics_average_per_item_not_per_judge_row() -> None:
+    """The 3-judge panel must not count one summary's ROUGE three times.
+
+    automatic_metrics is identical on every judge row for a summary, so a naive
+    per-row mean would still land on the right number for ONE item — the bug
+    only shows when items differ. Two items with ROUGE 0.2 and 0.4 must average
+    to 0.3; a per-row average weighted by judge count would too, so the real
+    guard is n_items_with_metrics, which must be 2 (items) and not 6 (rows).
+    """
+    rows = []
+    for doi, rouge in (("10.1/a", 0.2), ("10.1/b", 0.4)):
+        for judge in ("openai", "anthropic", "gemini"):
+            rows.append(make_eval_row(
+                doi, "openai", judge=judge,
+                automatic_metrics={"rouge_1": rouge, "rouge_2": rouge / 2,
+                                   "rouge_l": rouge, "compression_ratio": 0.1,
+                                   "extractive_coverage": 0.5,
+                                   "section_coverage": {"coverage_ratio": 1.0,
+                                                        "covered_count": 6}},
+            ))
+    table = rt.build_automatic_metrics(rows, ["openai"])
+    assert len(table) == 1
+    entry = table[0]
+    assert entry["n_items_with_metrics"] == 2, "deduped to items, not judge rows"
+    assert entry["rouge_1"] == pytest.approx(0.3)
+    assert entry["rouge_l"] == pytest.approx(0.3)
+
+
+def test_automatic_metrics_skips_providers_with_no_metrics() -> None:
+    rows = [make_eval_row("10.1/a", "openai", judge="openai")]
+    table = rt.build_automatic_metrics(rows, ["openai", "gemini"])
+    # gemini has no rows at all; openai has rows but no automatic_metrics block.
+    assert [e["provider"] for e in table] == ["openai"]
+    assert table[0]["n_items_with_metrics"] == 0
 
 
 def test_friedman_full_separation_is_significant() -> None:

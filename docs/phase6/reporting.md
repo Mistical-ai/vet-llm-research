@@ -194,11 +194,11 @@ cell:
 - **Hallucination rate** — the headline number is a **majority-of-judges
   verdict**: share of that provider's summaries in that stratum value where
   *more than half* of the judges who scored the item flagged an unsupported
-  claim (with a single judge — normal on this corpus, since resume is per
-  `(doi, summariser, judge)` — that judge's call stands alone). Majority
+  claim. With the default 3-judge panel that needs 2 of 3; if `JUDGE_MODELS`
+  is dialled down to a single judge, that judge's call stands alone. Majority
   rather than "any judge flagged it" because inter-judge agreement on
   hallucination is low: on this project's corpus "any judge flagged it" marks
-  80.6% of items while "most judges agreed" marks only 6.5%, so OR would
+  75.9% of items while "most judges agreed" marks only 36.4%, so OR would
   mostly report "at least one judge was worried" rather than "this summary
   contains a hallucination." The old any-judge behavior is kept alongside as
   a separate, explicitly upper-bound companion column,
@@ -208,8 +208,11 @@ cell:
   logic.
 - **Mean quality** — same unweighted jury score as the rest of this report,
   scoped to that cell.
-- **Cohen's Kappa** (+ n) — agreement between the LLM judge and a human
-  reviewer on that cell's items, from `data/human_reviews.jsonl` (Phase 5).
+- **Cohen's Kappa** (+ n) — agreement between the **3-judge panel average**
+  and a human reviewer on that cell's items, from `data/human_reviews.jsonl`
+  (Phase 5). Both sides are rounded to a whole 1-5 category first, since
+  Kappa needs discrete boxes. The LLM side is the panel consensus, not any
+  single judge's score — see `human_review.panel_jury_scores`.
   Point `--human-reviews` at `data/pilot_human_reviews.jsonl` instead to
   inspect pilot rehearsal results rather than the real study (see
   [`docs/phase5/pilot_human_review.md`](../phase5/pilot_human_review.md) §5).
@@ -248,11 +251,38 @@ implement it.)
 
 Specifics for a methods section:
 
+- **Unit of analysis and the judge panel** — every summary is scored by a
+  **3-judge blind panel** (`JUDGE_MODELS=openai,anthropic,gemini`, the default).
+  Per criterion, the judges who scored it are averaged; the composite is then
+  recomputed from those averaged criteria (`report_tables.collect_item_scores`).
+  That panel average is the value every test below consumes. Boolean
+  hallucination verdicts instead take a **majority vote** across judges.
+- **Why non-parametric throughout** — rubric scores are **ordinal** (the 4→5 gap
+  is not guaranteed equal to the 1→2 gap), bounded at 1 and 5, discrete, and
+  reported at small per-stratum n. Paired t-tests and repeated-measures ANOVA
+  assume interval spacing and approximate normality, neither of which holds
+  here; rank-based tests assume only that scores can be ordered. The cost is a
+  modest loss of power *if* the data were in fact normal.
 - **Wilcoxon signed-rank** — `scipy.stats.wilcoxon`, two-sided, `method="auto"`
   (exact for small samples without ties/zeros, normal approximation otherwise).
   Zero differences are dropped. Exact small-sample p-values are the reason to use
   the library here: a stratified study runs many comparisons at small per-cell
   n, exactly where a normal approximation is weakest.
+- **Effect size** — matched-pairs **rank-biserial correlation**,
+  `r = (W⁺ − W⁻) / (W⁺ + W⁻)`, computed from the same rank sums the Wilcoxon
+  test produces and reported beside every pairwise p-value (`rank_biserial` in
+  `significance_pairwise.csv`). Bounded in [−1, +1]; positive favours
+  `provider_a`. Magnitude bands (0.1 / 0.3 / 0.5 →
+  negligible/small/medium/large, `report_tables.RANK_BISERIAL_BANDS`) are a
+  reporting convention, not a property of the data. Reported because a p-value
+  establishes only *whether* a difference exists, never *how large*.
+- **Automatic text metrics** — ROUGE-1/2/L **recall** against the paper's own
+  abstract (`eval_metrics.py`), plus compression ratio, extractive coverage and
+  section coverage, averaged per provider after de-duplicating to one value per
+  summary (so the 3-judge panel does not triple-count). Recall rather than
+  precision because the question is content retention and a good summary is
+  legitimately short. These are **secondary evidence**: word overlap cannot
+  establish clinical correctness, and the blind jury remains the primary signal.
 - **Friedman** — `scipy.stats.friedmanchisquare`, a chi-square with `k-1`
   degrees of freedom, over items every provider scored (complete blocks).
 - **Confidence intervals** — `scipy.stats.bootstrap`, percentile method, 2000
@@ -339,9 +369,9 @@ nothing here is a new statistic:
    / clinical_usefulness / clarity / safety) mean score, one hue (sequential
    blue), every cell also value-labeled since color alone can't carry
    2-decimal precision.
-4. **`reliability`** — Krippendorff's alpha per criterion + overall, only
-   emitted for a jury run (2+ judges); skipped entirely for the default
-   single-judge run.
+4. **`reliability`** — Krippendorff's alpha per criterion + overall. Needs a
+   jury run (2+ judges), **which is the default**; only skipped if
+   `JUDGE_MODELS` has been dialled down to a single judge.
 
 Common options:
 
