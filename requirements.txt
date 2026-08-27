@@ -21,7 +21,16 @@ pytest
 # Reads and searches HTML pages, which is useful when extracting information from web pages.
 beautifulsoup4
 # Finds and downloads open-access full-text research articles when a legal free version is available.
-fulltext-article-downloader
+# NOTE: `fulltext-article-downloader` is not published on PyPI, so a plain
+# `pip install -r requirements.txt` cannot resolve it. It is only ever used as an
+# OPTIONAL command-line fallback in src/download.py (_try_fulltext_downloader),
+# which already catches FileNotFoundError and silently skips to the next OA
+# source (Unpaywall -> Semantic Scholar -> PubMed Central) when the CLI is
+# absent. Leaving it uncommented breaks every fresh environment install, so it
+# is disabled here. If a working build of the CLI becomes available, install it
+# separately (e.g. `pip install <url-or-wheel>`) and the fallback re-activates
+# automatically — no code change required.
+# fulltext-article-downloader
 
 # Phase 3: LLM Summarisation & Evaluation
 # Connects to OpenAI models, such as GPT, so the pipeline can request summaries or evaluations.
